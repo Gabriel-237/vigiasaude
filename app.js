@@ -862,7 +862,6 @@ async function buildOfficialIbgeMap() {
     const objectKey = Object.keys(topology.objects)[0];
     const geojson = topojson.feature(topology, topology.objects[objectKey]);
 
-    // Projeção cônica equivalente (padrão IBGE) para manter as proporções reais do Brasil
     const projection = d3.geoConicEqualArea()
       .center([0, -15])
       .rotate([54, 0])
@@ -1294,11 +1293,15 @@ function renderHistory(records) {
     const totalCases = record.total_cases ? ` · ${formatNumber(record.total_cases)} casos` : '';
     const labelA = record.state_a === 'BR' ? 'Brasil' : record.state_a;
     const labelB = record.state_b === 'BR' ? 'Brasil' : record.state_b;
+    const summaryHtml = record.analysis_summary
+      ? `<p class="history-summary" style="margin:4px 0 0;font-size:0.82rem;opacity:0.85;">${escapeHtml(record.analysis_summary)}</p>`
+      : '';
 
     return `<div class="history-item" data-load-disease="${escapeHtml(record.disease)}" data-load-a="${escapeHtml(record.state_a)}" data-load-b="${escapeHtml(record.state_b)}" data-load-period="${escapeHtml(record.period || '2026')}">
       <div>
         <strong>${escapeHtml(diseaseLabel)} · ${escapeHtml(labelA)} × ${escapeHtml(labelB)}${escapeHtml(periodTag)}</strong>
         <small>${escapeHtml(date)}${escapeHtml(totalCases)}</small>
+        ${summaryHtml}
       </div>
       <button class="delete-button" type="button" data-delete-id="${escapeHtml(record.id)}" aria-label="Excluir análise">×</button>
     </div>`;
@@ -1337,53 +1340,81 @@ async function saveComparison() {
 
   const metricsA = getMetrics(stateA, disease, period);
   const metricsB = getMetrics(stateB, disease, period);
-  const totalCases = stateA === 'BR' ? metricsA.cases : stateB === 'BR' ? metricsB.cases : metricsA.cases + metricsB.cases;
-  const totalDeaths = stateA === 'BR' ? metricsA.deaths : stateB === 'BR' ? metricsB.deaths : metricsA.deaths + metricsB.deaths;
-  const totalRecovered = stateA === 'BR' ? metricsA.recovered : stateB === 'BR' ? metricsB.recovered : metricsA.recovered + metricsB.recovered;
-  const lethality = totalCases ? Number(((totalDeaths / totalCases) * 100).toFixed(2)) : 0;
 
-  const fullRecord = {
+  const totalCases = stateA === 'BR'
+    ? metricsA.cases
+    : stateB === 'BR'
+      ? metricsB.cases
+      : metricsA.cases + metricsB.cases;
+
+  const totalDeaths = stateA === 'BR'
+    ? metricsA.deaths
+    : stateB === 'BR'
+      ? metricsB.deaths
+      : metricsA.deaths + metricsB.deaths;
+
+  const totalRecovered = stateA === 'BR'
+    ? metricsA.recovered
+    : stateB === 'BR'
+      ? metricsB.recovered
+      : metricsA.recovered + metricsB.recovered;
+
+  const lethality = totalCases
+    ? ((totalDeaths / totalCases) * 100).toFixed(2).replace('.', ',')
+    : '0,00';
+
+  const labelA = stateA === 'BR' ? 'Brasil' : stateA;
+  const labelB = stateB === 'BR' ? 'Brasil' : stateB;
+  const diseaseLabel = DISEASES[disease]?.label || disease;
+
+  let comparisonSentence = '';
+  if (metricsA.cases === 0 && metricsB.cases === 0) {
+    comparisonSentence = `No recorte, ${labelA} e ${labelB} não registraram casos.`;
+  } else if (metricsA.cases === 0) {
+    comparisonSentence = `No recorte, ${labelB} concentrou todos os casos em relação a ${labelA}.`;
+  } else {
+    const diffPct = ((metricsB.cases - metricsA.cases) / metricsA.cases) * 100;
+    const formattedDiff = `${diffPct > 0 ? '+' : ''}${diffPct.toFixed(1).replace('.', ',')}%`;
+    if (diffPct > 0) {
+      comparisonSentence = `No recorte, ${labelB} registrou ${formattedDiff} mais casos que ${labelA}.`;
+    } else if (diffPct < 0) {
+      comparisonSentence = `No recorte, ${labelB} registrou ${formattedDiff} menos casos que ${labelA}.`;
+    } else {
+      comparisonSentence = `No recorte, ${labelB} registrou a mesma quantidade de casos que ${labelA} (0,0%).`;
+    }
+  }
+
+  const analysisSummary =
+    `Análise de ${diseaseLabel} (${period.label}) comparando ${labelA} (${formatNumber(metricsA.cases)} casos) ` +
+    `e ${labelB} (${formatNumber(metricsB.cases)} casos). ${comparisonSentence} ` +
+    `O consolidado soma ${formatNumber(totalCases)} casos registrados, ${formatNumber(totalRecovered)} recuperados ` +
+    `e ${formatNumber(totalDeaths)} óbitos (letalidade de ${lethality}%).`;
+
+  const recordToSave = {
     disease,
     state_a: stateA,
     state_b: stateB,
     period: period.label,
     total_cases: totalCases,
-    total_deaths: totalDeaths,
-    total_recovered: totalRecovered,
-    lethality,
-    snapshot: {
-      period,
-      stateA: { uf: stateA, ...metricsA },
-      stateB: { uf: stateB, ...metricsB },
-      allDiseases: Object.keys(DISEASES).reduce((acc, key) => {
-        acc[key] = {
-          [stateA]: getMetrics(stateA, key, period).cases,
-          [stateB]: getMetrics(stateB, key, period).cases
-        };
-        return acc;
-      }, {})
-    }
+    analysis_summary: analysisSummary
   };
 
   try {
-    let response = await fetch(supabaseEndpoint(), {
+    const response = await fetch(supabaseEndpoint(), {
       method: 'POST',
       headers: supabaseHeaders({ Prefer: 'return=representation' }),
-      body: JSON.stringify(fullRecord)
+      body: JSON.stringify(recordToSave)
     });
 
     if (!response.ok) {
-      response = await fetch(supabaseEndpoint(), {
-        method: 'POST',
-        headers: supabaseHeaders({ Prefer: 'return=representation' }),
-        body: JSON.stringify({ disease, state_a: stateA, state_b: stateB })
-      });
+      const errorDetail = await response.text();
+      throw new Error(`HTTP ${response.status} - ${errorDetail}`);
     }
 
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
     showToast('Análise e indicadores salvos no Supabase.');
     await loadHistory();
   } catch (error) {
+    console.error('Erro ao salvar no Supabase:', error);
     showToast(`Erro ao salvar: ${error.message}`, true);
   }
 }
