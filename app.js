@@ -1260,11 +1260,11 @@ async function loadHistory() {
   const historyEl = $('#history-list');
   if (!historyEl || !isSupabaseConfigured()) return;
   try {
-    let response = await fetch(supabaseEndpoint('?select=*&order=created_at.desc&limit=20'), {
+    let response = await fetch(supabaseEndpoint('?select=*&order=criado_em.desc&limit=20'), {
       headers: supabaseHeaders({ Accept: 'application/json' })
     });
     if (!response.ok) {
-      response = await fetch(supabaseEndpoint('?select=id,disease,state_a,state_b,created_at&order=created_at.desc&limit=20'), {
+      response = await fetch(supabaseEndpoint('?select=id,doenca,localidade_a,localidade_b,criado_em&order=criado_em.desc&limit=20'), {
         headers: supabaseHeaders({ Accept: 'application/json' })
       });
     }
@@ -1287,21 +1287,27 @@ function renderHistory(records) {
   }
 
   historyEl.innerHTML = records.map((record) => {
-    const diseaseLabel = DISEASES[record.disease]?.label || record.disease;
-    const periodTag = record.period ? ` · ${record.period}` : '';
-    const date = record.created_at ? new Date(record.created_at).toLocaleDateString('pt-BR') : '';
-    const totalCases = record.total_cases ? ` · ${formatNumber(record.total_cases)} casos` : '';
-    const labelA = record.state_a === 'BR' ? 'Brasil' : record.state_a;
-    const labelB = record.state_b === 'BR' ? 'Brasil' : record.state_b;
-    const summaryHtml = record.analysis_summary
-      ? `<p class="history-summary" style="margin:4px 0 0;font-size:0.82rem;opacity:0.85;">${escapeHtml(record.analysis_summary)}</p>`
+    const diseaseLabel = DISEASES[record.doenca]?.label || record.doenca;
+    const periodValue = record.periodo || '2026';
+    const periodTag = record.periodo ? ` · ${record.periodo}` : '';
+    const date = record.criado_em ? new Date(record.criado_em).toLocaleDateString('pt-BR') : '';
+    const totalCases = record.total_casos ? ` · ${formatNumber(record.total_casos)} casos` : '';
+    const labelA = record.localidade_a === 'BR' ? 'Brasil' : record.localidade_a;
+    const labelB = record.localidade_b === 'BR' ? 'Brasil' : record.localidade_b;
+
+    const detailsHtml = (record.casos_localidade_a !== null && record.casos_localidade_b !== null)
+      ? `<p class="history-summary" style="margin:4px 0 0;font-size:0.82rem;opacity:0.85;">
+          ${escapeHtml(labelA)}: ${formatNumber(record.casos_localidade_a)} casos · 
+          ${escapeHtml(labelB)}: ${formatNumber(record.casos_localidade_b)} casos · 
+          Óbitos: ${formatNumber(record.total_obitos || 0)} (${String(record.taxa_letalidade ?? 0).replace('.', ',')}%)
+        </p>`
       : '';
 
-    return `<div class="history-item" data-load-disease="${escapeHtml(record.disease)}" data-load-a="${escapeHtml(record.state_a)}" data-load-b="${escapeHtml(record.state_b)}" data-load-period="${escapeHtml(record.period || '2026')}">
+    return `<div class="history-item" data-load-disease="${escapeHtml(record.doenca)}" data-load-a="${escapeHtml(record.localidade_a)}" data-load-b="${escapeHtml(record.localidade_b)}" data-load-period="${escapeHtml(periodValue)}">
       <div>
         <strong>${escapeHtml(diseaseLabel)} · ${escapeHtml(labelA)} × ${escapeHtml(labelB)}${escapeHtml(periodTag)}</strong>
         <small>${escapeHtml(date)}${escapeHtml(totalCases)}</small>
-        ${summaryHtml}
+        ${detailsHtml}
       </div>
       <button class="delete-button" type="button" data-delete-id="${escapeHtml(record.id)}" aria-label="Excluir análise">×</button>
     </div>`;
@@ -1359,44 +1365,26 @@ async function saveComparison() {
       ? metricsB.recovered
       : metricsA.recovered + metricsB.recovered;
 
-  const lethality = totalCases
-    ? ((totalDeaths / totalCases) * 100).toFixed(2).replace('.', ',')
-    : '0,00';
+  const taxaLetalidade = totalCases
+    ? Number(((totalDeaths / totalCases) * 100).toFixed(2))
+    : 0;
 
-  const labelA = stateA === 'BR' ? 'Brasil' : stateA;
-  const labelB = stateB === 'BR' ? 'Brasil' : stateB;
-  const diseaseLabel = DISEASES[disease]?.label || disease;
-
-  let comparisonSentence = '';
-  if (metricsA.cases === 0 && metricsB.cases === 0) {
-    comparisonSentence = `No recorte, ${labelA} e ${labelB} não registraram casos.`;
-  } else if (metricsA.cases === 0) {
-    comparisonSentence = `No recorte, ${labelB} concentrou todos os casos em relação a ${labelA}.`;
-  } else {
-    const diffPct = ((metricsB.cases - metricsA.cases) / metricsA.cases) * 100;
-    const formattedDiff = `${diffPct > 0 ? '+' : ''}${diffPct.toFixed(1).replace('.', ',')}%`;
-    if (diffPct > 0) {
-      comparisonSentence = `No recorte, ${labelB} registrou ${formattedDiff} mais casos que ${labelA}.`;
-    } else if (diffPct < 0) {
-      comparisonSentence = `No recorte, ${labelB} registrou ${formattedDiff} menos casos que ${labelA}.`;
-    } else {
-      comparisonSentence = `No recorte, ${labelB} registrou a mesma quantidade de casos que ${labelA} (0,0%).`;
-    }
-  }
-
-  const analysisSummary =
-    `Análise de ${diseaseLabel} (${period.label}) comparando ${labelA} (${formatNumber(metricsA.cases)} casos) ` +
-    `e ${labelB} (${formatNumber(metricsB.cases)} casos). ${comparisonSentence} ` +
-    `O consolidado soma ${formatNumber(totalCases)} casos registrados, ${formatNumber(totalRecovered)} recuperados ` +
-    `e ${formatNumber(totalDeaths)} óbitos (letalidade de ${lethality}%).`;
+  const diferencaPercentual = metricsA.cases === 0
+    ? null
+    : Number((((metricsB.cases - metricsA.cases) / metricsA.cases) * 100).toFixed(2));
 
   const recordToSave = {
-    disease,
-    state_a: stateA,
-    state_b: stateB,
-    period: period.label,
-    total_cases: totalCases,
-    analysis_summary: analysisSummary
+    doenca: disease,
+    localidade_a: stateA,
+    localidade_b: stateB,
+    periodo: period.label,
+    casos_localidade_a: metricsA.cases,
+    casos_localidade_b: metricsB.cases,
+    total_casos: totalCases,
+    total_recuperados: totalRecovered,
+    total_obitos: totalDeaths,
+    diferenca_percentual: diferencaPercentual,
+    taxa_letalidade: taxaLetalidade
   };
 
   try {
